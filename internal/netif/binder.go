@@ -46,6 +46,7 @@ func DiscoverInterfaces() ([]InterfaceInfo, error) {
 }
 
 // AutoSelectPaths finds a primary (Wi-Fi/Ethernet) and secondary (USB tether/veth) interface.
+// AutoSelectPaths finds a primary (Wi-Fi) and secondary (USB-tethered cellular) interface.
 func AutoSelectPaths() (primary string, secondary string, err error) {
 	ifaces, err := DiscoverInterfaces()
 	if err != nil {
@@ -54,17 +55,34 @@ func AutoSelectPaths() (primary string, secondary string, err error) {
 
 	for _, inf := range ifaces {
 		name := strings.ToLower(inf.Name)
-		if primary == "" && (strings.HasPrefix(name, "wl") || strings.HasPrefix(name, "en") || strings.HasPrefix(name, "eth") || strings.Contains(name, "veth0")) {
+		// Skip virtual/container bridges during hardware auto-detection
+		if strings.HasPrefix(name, "veth") || strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") {
+			continue
+		}
+		if primary == "" && (strings.HasPrefix(name, "wl")) {
 			primary = inf.Name
 			continue
 		}
-		if secondary == "" && (strings.HasPrefix(name, "usb") || strings.HasPrefix(name, "rndis") || strings.Contains(name, "veth1") || inf.Name != primary) {
+		if secondary == "" && (strings.HasPrefix(name, "usb") || strings.HasPrefix(name, "rndis") || strings.HasPrefix(name, "enx")) {
 			secondary = inf.Name
 		}
 	}
 
-	if primary == "" {
-		return "", "", fmt.Errorf("no primary network interface found")
+	// Fallback to any two non-loopback interfaces if standard prefixes aren't matched
+	if primary == "" && len(ifaces) > 0 {
+		primary = ifaces[0].Name
+	}
+	if secondary == "" {
+		for _, inf := range ifaces {
+			if inf.Name != primary {
+				secondary = inf.Name
+				break
+			}
+		}
+	}
+
+	if primary == "" || secondary == "" {
+		return primary, secondary, fmt.Errorf("need 2 active interfaces, found primary=%q secondary=%q", primary, secondary)
 	}
 	return primary, secondary, nil
 }

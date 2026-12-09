@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -31,12 +32,23 @@ type QoSMonitor struct {
 	pending      map[uint32]time.Time // Probe seq -> send time
 	nextProbeSeq uint32
 	scheduler    *slicer.Scheduler
-	sendProbeFn  func(pathID uint8, data []byte)
+	sendProbeFn  func(pathID uint8, data []byte) bool
 	startTime    time.Time
 	failoverMode bool
 }
 
-func NewQoSMonitor(sched *slicer.Scheduler, sendProbeFn func(pathID uint8, data []byte)) *QoSMonitor {
+// Add "encoding/json" to imports in internal/monitor/qos.go, then add this struct:
+type QoSSnapshot struct {
+	Mode             string  `json:"mode"`
+	PrimaryWeight    int     `json:"primary_weight"`
+	SecondaryWeight  int     `json:"secondary_weight"`
+	PrimaryRTTMs     float64 `json:"primary_rtt_ms"`
+	SecondaryRTTMs   float64 `json:"secondary_rtt_ms"`
+	PrimaryLossPct   float64 `json:"primary_loss_pct"`
+	SecondaryLossPct float64 `json:"secondary_loss_pct"`
+}
+
+func NewQoSMonitor(sched *slicer.Scheduler, sendProbeFn func(pathID uint8, data []byte) bool) *QoSMonitor {
 	now := time.Now()
 	m := &QoSMonitor{
 		paths: [2]*PathMetrics{
@@ -71,8 +83,22 @@ func (m *QoSMonitor) sendProbes() {
 	m.pending[seq] = now
 	ts := protocol.NowMs(m.startTime)
 
+	w0, w1 := m.scheduler.GetWeights()
+	mode := "NORMAL_WRR"
+	if m.failoverMode {
+		mode = "FAILOVER_4G"
+	}
+	snapBytes, _ := json.Marshal(QoSSnapshot{
+		Mode:             mode,
+		PrimaryWeight:    w0,
+		SecondaryWeight:  w1,
+		PrimaryRTTMs:     m.paths[0].SmoothedRTTMs,
+		SecondaryRTTMs:   m.paths[1].SmoothedRTTMs,
+		PrimaryLossPct:   m.paths[0].PacketLossPct,
+		SecondaryLossPct: m.paths[1].PacketLossPct,
+	})
+
 	for pathID := uint8(0); pathID < 2; pathID++ {
-		m.paths[pathID].ProbesSent++
 		pkt := &protocol.Packet{
 			FrameID:     seq,
 			SliceID:     0,
@@ -80,13 +106,13 @@ func (m *QoSMonitor) sendProbes() {
 			Flags:       protocol.FlagQoSProbe,
 			PathID:      pathID,
 			TimestampMs: ts,
+			Payload:     snapBytes,
 		}
-		if m.sendProbeFn != nil {
-			go m.sendProbeFn(pathID, pkt.Marshal())
+		if m.sendProbeFn != nil && m.sendProbeFn(pathID, pkt.Marshal()) {
+			m.paths[pathID].ProbesSent++
 		}
 	}
 
-	// Clean up unacknowledged probes older than 1 second
 	for k, sentAt := range m.pending {
 		if now.Sub(sentAt) > time.Second {
 			delete(m.pending, k)

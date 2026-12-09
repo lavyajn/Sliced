@@ -77,14 +77,15 @@ func main() {
 
 	// Initialize Slicer (80% Primary / 20% Secondary) and QoS Monitor
 	sched := slicer.NewScheduler(80, 20)
-	qos := monitor.NewQoSMonitor(sched, func(pathID uint8, probeBytes []byte) {
+	qos := monitor.NewQoSMonitor(sched, func(pathID uint8, probeBytes []byte) bool {
 		target := links["mp_primary"]
 		if pathID == 1 {
 			target = links["mp_secondary"]
 		}
 		if target.DC != nil && target.DC.ReadyState() == webrtc.DataChannelStateOpen {
-			_ = target.DC.Send(probeBytes)
+			return target.DC.Send(probeBytes) == nil
 		}
+		return false
 	})
 
 	// Handle incoming QoS ACKs from receiver on both multipath channels

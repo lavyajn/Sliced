@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/lavya/multipath-webrtc-engine/internal/monitor"
 	"github.com/lavya/multipath-webrtc-engine/internal/netif"
 	"github.com/lavya/multipath-webrtc-engine/internal/protocol"
 	"github.com/lavya/multipath-webrtc-engine/internal/reassembler"
@@ -113,7 +114,11 @@ func main() {
 	}
 
 	pcs := make(map[string]*webrtc.PeerConnection)
-	var latestRTT0, latestRTT1 float64
+	var (
+		qosMu        sync.RWMutex
+		latestQoS    = monitor.QoSSnapshot{Mode: "NORMAL_WRR", PrimaryWeight: 80, SecondaryWeight: 20}
+		lastProbeRx0 = time.Now()
+	)
 
 	for _, pathName := range []string{"mp_primary", "mp_secondary", "single_baseline"} {
 		pName := pathName
@@ -140,12 +145,22 @@ func main() {
 
 				// Echo QoS Probes back immediately as ACKs
 				if (pkt.Flags & protocol.FlagQoSProbe) != 0 {
+					if len(pkt.Payload) > 0 {
+						var snap monitor.QoSSnapshot
+						if err := json.Unmarshal(pkt.Payload, &snap); err == nil {
+							qosMu.Lock()
+							latestQoS = snap
+							if pkt.PathID == 0 {
+								lastProbeRx0 = time.Now()
+							}
+							qosMu.Unlock()
+						}
+					}
 					ack := *pkt
 					ack.Flags = protocol.FlagQoSAck
 					_ = dc.Send(ack.Marshal())
 					return
 				}
-
 				if pName == "single_baseline" {
 					spBuffer.Push(pkt)
 					return
@@ -167,26 +182,33 @@ func main() {
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 		for range ticker.C {
+			qosMu.RLock()
+			q := latestQoS
+			p0Silent := time.Since(lastProbeRx0) > 300*time.Millisecond
+			qosMu.RUnlock()
+
 			tracker.Current.MultipathRecovered = mpBuffer.FramesRecovered
 			tracker.Current.MultipathDropped = mpBuffer.FramesDropped
 			tracker.Current.SinglePathFrames = spBuffer.FramesRecovered
 			tracker.Current.SinglePathDropped = spBuffer.FramesDropped
-			tracker.Current.PrimaryRTTMs = latestRTT0
-			tracker.Current.SecondaryRTTMs = latestRTT1
+			tracker.Current.PrimaryRTTMs = q.PrimaryRTTMs
+			tracker.Current.SecondaryRTTMs = q.SecondaryRTTMs
+			tracker.Current.PrimaryLossPct = q.PrimaryLossPct
+			tracker.Current.SecondaryLossPct = q.SecondaryLossPct
 
 			raw := tracker.ComputeRates()
 			var snap telemetry.DashboardStats
 			_ = json.Unmarshal(raw, &snap)
 
-			// Infer failover state from live path throughput
-			if snap.PrimaryThroughput < 5.0 && snap.SecondaryThroughput > 20.0 {
+			if p0Silent && snap.SecondaryThroughput > 10.0 {
 				snap.Mode = "FAILOVER_4G"
 				snap.PrimaryWeight = 0
 				snap.SecondaryWeight = 100
+				snap.PrimaryLossPct = 100.0
 			} else {
-				snap.Mode = "NORMAL_WRR"
-				snap.PrimaryWeight = 80
-				snap.SecondaryWeight = 20
+				snap.Mode = q.Mode
+				snap.PrimaryWeight = q.PrimaryWeight
+				snap.SecondaryWeight = q.SecondaryWeight
 			}
 
 			hub.Broadcast(UIMessage{Type: "stats", Stats: &snap})
