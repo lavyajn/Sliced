@@ -1,0 +1,45 @@
+# --- Node / React Dashboard (dashboard/) ---
+node_modules/
+dashboard/node_modules/
+dashboard/dist/
+dashboard/build/
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- Go Binaries, Build Outputs & Test Artifacts ---
+/sender
+/receiver
+/signaling
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+bin/
+dist/
+
+# --- Media / Test Video & Packet Capture Files ---
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.mjpeg
+*.yuv
+*.pcap
+*.pcapng
+
+# --- Environment, Logs & OS/Editor Files ---
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
