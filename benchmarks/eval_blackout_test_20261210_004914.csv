@@ -1,0 +1,1 @@
+timestamp_ms,mode,primary_weight_pct,secondary_weight_pct,primary_kbps,secondary_kbps,primary_rtt_ms,secondary_rtt_ms,primary_loss_pct,secondary_loss_pct,mp_frames_recovered,mp_frames_dropped,sp_frames_received,sp_frames_dropped

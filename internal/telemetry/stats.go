@@ -1,7 +1,11 @@
 package telemetry
 
 import (
+	"encoding/csv"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -30,6 +34,8 @@ type Tracker struct {
 	bytesPath1     uint64
 	lastSampleTime time.Time
 	Current        DashboardStats
+	csvFile        *os.File
+	csvWriter      *csv.Writer
 }
 
 func NewTracker() *Tracker {
@@ -41,6 +47,42 @@ func NewTracker() *Tracker {
 			SecondaryWeight: 20,
 		},
 	}
+}
+
+// EnableCSVLogging opens a timestamped CSV file in benchmarks/ to record evaluation metrics.
+func (t *Tracker) EnableCSVLogging(scenarioLabel string) error {
+	if err := os.MkdirAll("benchmarks", 0755); err != nil {
+		return err
+	}
+	filename := filepath.Join("benchmarks", fmt.Sprintf("eval_%s_%s.csv", scenarioLabel, time.Now().Format("20060102_150405")))
+	f, err := os.Create(filename)
+	if err != nil {
+		return err
+	}
+	w := csv.NewWriter(f)
+	_ = w.Write([]string{
+		"timestamp_ms",
+		"mode",
+		"primary_weight_pct",
+		"secondary_weight_pct",
+		"primary_kbps",
+		"secondary_kbps",
+		"primary_rtt_ms",
+		"secondary_rtt_ms",
+		"primary_loss_pct",
+		"secondary_loss_pct",
+		"mp_frames_recovered",
+		"mp_frames_dropped",
+		"sp_frames_received",
+		"sp_frames_dropped",
+	})
+	w.Flush()
+
+	t.mu.Lock()
+	t.csvFile = f
+	t.csvWriter = w
+	t.mu.Unlock()
+	return nil
 }
 
 // AddBytes records transmitted or received bytes on Path 0 (Wi-Fi) or Path 1 (Cellular).
@@ -75,4 +117,30 @@ func (t *Tracker) ComputeRates() []byte {
 
 	data, _ := json.Marshal(t.Current)
 	return data
+}
+
+// WriteCSVRow appends one 250ms metrics snapshot to the active CSV benchmark log.
+func (t *Tracker) WriteCSVRow(s DashboardStats) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.csvWriter == nil {
+		return
+	}
+	_ = t.csvWriter.Write([]string{
+		fmt.Sprintf("%d", s.Timestamp),
+		s.Mode,
+		fmt.Sprintf("%d", s.PrimaryWeight),
+		fmt.Sprintf("%d", s.SecondaryWeight),
+		fmt.Sprintf("%.2f", s.PrimaryThroughput),
+		fmt.Sprintf("%.2f", s.SecondaryThroughput),
+		fmt.Sprintf("%.2f", s.PrimaryRTTMs),
+		fmt.Sprintf("%.2f", s.SecondaryRTTMs),
+		fmt.Sprintf("%.2f", s.PrimaryLossPct),
+		fmt.Sprintf("%.2f", s.SecondaryLossPct),
+		fmt.Sprintf("%d", s.MultipathRecovered),
+		fmt.Sprintf("%d", s.MultipathDropped),
+		fmt.Sprintf("%d", s.SinglePathFrames),
+		fmt.Sprintf("%d", s.SinglePathDropped),
+	})
+	t.csvWriter.Flush()
 }

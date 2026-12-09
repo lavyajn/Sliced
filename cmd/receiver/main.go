@@ -61,10 +61,18 @@ func main() {
 	sigURL := flag.String("sig", "ws://localhost:8080/ws", "Signaling server WebSocket URL")
 	uiAddr := flag.String("ui", ":8081", "Local WebSocket port for React Dashboard")
 	jitterMs := flag.Int("jitter", 100, "Max jitter buffer wait deadline in ms")
+	logScenario := flag.String("log", "", "Optional scenario name to export CSV metrics (e.g., '30pct_loss' or 'blackout')")
 	flag.Parse()
 
 	hub := &DashboardHub{clients: make(map[*websocket.Conn]bool)}
 	tracker := telemetry.NewTracker()
+	if *logScenario != "" {
+		if err := tracker.EnableCSVLogging(*logScenario); err != nil {
+			log.Printf("[RECEIVER] Warning: CSV logging failed: %v", err)
+		} else {
+			log.Printf("[RECEIVER] Recording Stage II evaluation metrics to benchmarks/eval_%s_*.csv", *logScenario)
+		}
+	}
 
 	// Start local WebSocket server for React Dashboard
 	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
@@ -211,6 +219,7 @@ func main() {
 				snap.SecondaryWeight = q.SecondaryWeight
 			}
 
+			tracker.WriteCSVRow(snap)
 			hub.Broadcast(UIMessage{Type: "stats", Stats: &snap})
 		}
 	}()

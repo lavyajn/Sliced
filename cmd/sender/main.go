@@ -5,6 +5,7 @@ import (
 	"flag"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -166,84 +167,99 @@ func setupSenderLink(pathName, iface string, sendSignal func(SignalMsg)) *PeerLi
 
 // streamVideoFrames spawns FFmpeg to emit 25fps MJPEG frames and dispatches them.
 func streamVideoFrames(videoFile string, useWebcam bool, webcamDev string, sched *slicer.Scheduler, links map[string]*PeerLink) {
-	var args []string
-	if useWebcam {
-		// Live Linux webcam capture via Video4Linux2
-		args = []string{"-f", "v4l2", "-framerate", "25", "-video_size", "640x360", "-i", webcamDev}
-	} else if videoFile != "" {
-		args = []string{"-re", "-stream_loop", "-1", "-i", videoFile}
-	} else {
-		args = []string{"-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
-	}
-	args = append(args, "-vf", "scale=640:360", "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
-
-	cmd := exec.Command("ffmpeg", args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		log.Fatalf("FFmpeg stdout pipe error: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		log.Fatalf("FFmpeg start error: %v", err)
-	}
-	log.Println("[SENDER] FFmpeg video pipeline started (640x360 @ 25fps)")
-
-	buf := make([]byte, 0, 256*1024)
-	tmp := make([]byte, 32*1024)
+	baseSched := slicer.NewScheduler(100, 0)
 	soi := []byte{0xFF, 0xD8} // JPEG Start Of Image
 	eoi := []byte{0xFF, 0xD9} // JPEG End Of Image
 	frameCount := 0
 
-	baseSched := slicer.NewScheduler(100, 0)
-
 	for {
-		n, err := stdout.Read(tmp)
-		if n > 0 {
-			buf = append(buf, tmp[:n]...)
-			for {
-				startIdx := bytes.Index(buf, soi)
-				if startIdx == -1 {
-					buf = buf[:0]
-					break
-				}
-				endIdx := bytes.Index(buf[startIdx+2:], eoi)
-				if endIdx == -1 {
-					break
-				}
-				endIdx += startIdx + 4
-				jpegFrame := make([]byte, endIdx-startIdx)
-				copy(jpegFrame, buf[startIdx:endIdx])
-				buf = buf[endIdx:]
-
-				frameCount++
-				isKey := (frameCount % 25) == 1 // Duplicate every 25th frame across both paths
-
-				// 1. Multi-Path Slicing Engine dispatch
-				slices := sched.SliceAndSchedule(jpegFrame, isKey)
-				for _, sl := range slices {
-					target := links["mp_primary"]
-					if sl.PathID == 1 {
-						target = links["mp_secondary"]
-					}
-					if target.DC.ReadyState() == webrtc.DataChannelStateOpen {
-						_ = target.DC.Send(sl.Data)
-					}
-				}
-
-				// 2. Single-Path Baseline dispatch (for side-by-side comparison)
-				baseLink := links["single_baseline"]
-				if baseLink.DC.ReadyState() == webrtc.DataChannelStateOpen {
-					baseSlices := baseSched.SliceAndSchedule(jpegFrame, false)
-					for _, sl := range baseSlices {
-						_ = baseLink.DC.Send(sl.Data)
-					}
-				}
+		var args []string
+		if useWebcam {
+			args = []string{
+				"-thread_queue_size", "512",
+				"-f", "v4l2",
+				"-framerate", "25",
+				"-video_size", "640x360",
+				"-i", webcamDev,
 			}
+		} else if videoFile != "" {
+			args = []string{"-re", "-stream_loop", "-1", "-i", videoFile}
+		} else {
+			args = []string{"-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
 		}
+		args = append(args, "-vf", "scale=640:360", "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+
+		cmd := exec.Command("ffmpeg", args...)
+		cmd.Stderr = os.Stderr // Show FFmpeg errors in terminal if webcam disconnects
+		stdout, err := cmd.StdoutPipe()
 		if err != nil {
-			if err != io.EOF {
-				log.Println("FFmpeg read error:", err)
-			}
-			break
+			log.Printf("[SENDER] FFmpeg pipe error: %v (retrying in 1s...)", err)
+			time.Sleep(time.Second)
+			continue
 		}
+		if err := cmd.Start(); err != nil {
+			log.Printf("[SENDER] FFmpeg start error: %v (retrying in 1s...)", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		log.Println("[SENDER] FFmpeg video pipeline started (640x360 @ 25fps)")
+
+		buf := make([]byte, 0, 256*1024)
+		tmp := make([]byte, 32*1024)
+
+		for {
+			n, err := stdout.Read(tmp)
+			if n > 0 {
+				buf = append(buf, tmp[:n]...)
+				for {
+					startIdx := bytes.Index(buf, soi)
+					if startIdx == -1 {
+						buf = buf[:0]
+						break
+					}
+					endIdx := bytes.Index(buf[startIdx+2:], eoi)
+					if endIdx == -1 {
+						break
+					}
+					endIdx += startIdx + 4
+					jpegFrame := make([]byte, endIdx-startIdx)
+					copy(jpegFrame, buf[startIdx:endIdx])
+					buf = buf[endIdx:]
+
+					frameCount++
+					isKey := (frameCount % 25) == 1
+
+					// 1. Multi-Path Slicing Engine dispatch
+					slices := sched.SliceAndSchedule(jpegFrame, isKey)
+					for _, sl := range slices {
+						target := links["mp_primary"]
+						if sl.PathID == 1 {
+							target = links["mp_secondary"]
+						}
+						if target.DC.ReadyState() == webrtc.DataChannelStateOpen {
+							_ = target.DC.Send(sl.Data)
+						}
+					}
+
+					// 2. Single-Path Baseline dispatch
+					baseLink := links["single_baseline"]
+					if baseLink.DC.ReadyState() == webrtc.DataChannelStateOpen {
+						baseSlices := baseSched.SliceAndSchedule(jpegFrame, false)
+						for _, sl := range baseSlices {
+							_ = baseLink.DC.Send(sl.Data)
+						}
+					}
+				}
+			}
+			if err != nil {
+				if err != io.EOF {
+					log.Println("[SENDER] FFmpeg read error:", err)
+				}
+				break
+			}
+		}
+		_ = cmd.Wait()
+		log.Println("[SENDER] FFmpeg stream ended — restarting pipeline in 500ms...")
+		time.Sleep(500 * time.Millisecond)
 	}
 }

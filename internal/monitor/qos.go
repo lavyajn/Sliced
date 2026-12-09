@@ -11,33 +11,12 @@ import (
 
 const (
 	ProbeInterval    = 50 * time.Millisecond
-	LossThresholdPct = 15.0  // Failover if primary packet loss > 15%
-	RTTThresholdMs   = 150.0 // Failover if primary RTT > 150ms
-	PathTimeoutMs    = 250   // Failover immediately if no probe ack in 250ms
+	WindowSize       = 20    // Last 20 probes = 1.0 second sliding window
+	LossThresholdPct = 15.0  // Failover if loss > 15% (more than 3 of last 20 probes lost)
+	RTTThresholdMs   = 150.0 // Failover if smoothed RTT > 150ms
+	PathTimeoutMs    = 250   // Failover immediately if silent > 250ms
 )
 
-type PathMetrics struct {
-	ProbesSent    uint64
-	ProbesAcked   uint64
-	LastAckTime   time.Time
-	SmoothedRTTMs float64
-	PacketLossPct float64
-	IsHealthy     bool
-}
-
-// QoSMonitor tracks path health via 50ms probes and updates the WRR scheduler weights.
-type QoSMonitor struct {
-	mu           sync.RWMutex
-	paths        [2]*PathMetrics
-	pending      map[uint32]time.Time // Probe seq -> send time
-	nextProbeSeq uint32
-	scheduler    *slicer.Scheduler
-	sendProbeFn  func(pathID uint8, data []byte) bool
-	startTime    time.Time
-	failoverMode bool
-}
-
-// Add "encoding/json" to imports in internal/monitor/qos.go, then add this struct:
 type QoSSnapshot struct {
 	Mode             string  `json:"mode"`
 	PrimaryWeight    int     `json:"primary_weight"`
@@ -48,12 +27,34 @@ type QoSSnapshot struct {
 	SecondaryLossPct float64 `json:"secondary_loss_pct"`
 }
 
+type PathMetrics struct {
+	window        [WindowSize]bool
+	windowIdx     int
+	windowFilled  int
+	seqToSlot     map[uint32]int
+	LastAckTime   time.Time
+	SmoothedRTTMs float64
+	PacketLossPct float64
+	IsHealthy     bool
+}
+
+type QoSMonitor struct {
+	mu           sync.RWMutex
+	paths        [2]*PathMetrics
+	pending      map[uint32]time.Time
+	nextProbeSeq uint32
+	scheduler    *slicer.Scheduler
+	sendProbeFn  func(pathID uint8, data []byte) bool
+	startTime    time.Time
+	failoverMode bool
+}
+
 func NewQoSMonitor(sched *slicer.Scheduler, sendProbeFn func(pathID uint8, data []byte) bool) *QoSMonitor {
 	now := time.Now()
 	m := &QoSMonitor{
 		paths: [2]*PathMetrics{
-			{LastAckTime: now, SmoothedRTTMs: 15.0, IsHealthy: true},
-			{LastAckTime: now, SmoothedRTTMs: 45.0, IsHealthy: true},
+			{LastAckTime: now, SmoothedRTTMs: 15.0, IsHealthy: true, seqToSlot: make(map[uint32]int)},
+			{LastAckTime: now, SmoothedRTTMs: 45.0, IsHealthy: true, seqToSlot: make(map[uint32]int)},
 		},
 		pending:     make(map[uint32]time.Time),
 		scheduler:   sched,
@@ -64,7 +65,6 @@ func NewQoSMonitor(sched *slicer.Scheduler, sendProbeFn func(pathID uint8, data 
 	return m
 }
 
-// probeLoop dispatches heartbeat probes every 50ms and evaluates failover rules.
 func (m *QoSMonitor) probeLoop() {
 	ticker := time.NewTicker(ProbeInterval)
 	defer ticker.Stop()
@@ -109,19 +109,27 @@ func (m *QoSMonitor) sendProbes() {
 			Payload:     snapBytes,
 		}
 		if m.sendProbeFn != nil && m.sendProbeFn(pathID, pkt.Marshal()) {
-			m.paths[pathID].ProbesSent++
+			pm := m.paths[pathID]
+			slot := pm.windowIdx
+			pm.window[slot] = false // Mark unacked until ACK arrives
+			pm.seqToSlot[seq] = slot
+			pm.windowIdx = (pm.windowIdx + 1) % WindowSize
+			if pm.windowFilled < WindowSize {
+				pm.windowFilled++
+			}
 		}
 	}
 
 	for k, sentAt := range m.pending {
 		if now.Sub(sentAt) > time.Second {
 			delete(m.pending, k)
+			delete(m.paths[0].seqToSlot, k)
+			delete(m.paths[1].seqToSlot, k)
 		}
 	}
 	m.mu.Unlock()
 }
 
-// HandleAck processes a returning FlagQoSAck packet from the receiver.
 func (m *QoSMonitor) HandleAck(pkt *protocol.Packet) {
 	if pkt.PathID > 1 {
 		return
@@ -137,10 +145,13 @@ func (m *QoSMonitor) HandleAck(pkt *protocol.Packet) {
 
 	rttMs := float64(time.Since(sentAt).Microseconds()) / 1000.0
 	pm := m.paths[pkt.PathID]
-	pm.ProbesAcked++
 	pm.LastAckTime = time.Now()
 
-	// Exponentially Weighted Moving Average (EWMA) for smooth RTT
+	if slot, exists := pm.seqToSlot[pkt.FrameID]; exists {
+		pm.window[slot] = true
+		delete(pm.seqToSlot, pkt.FrameID)
+	}
+
 	if pm.SmoothedRTTMs == 0 {
 		pm.SmoothedRTTMs = rttMs
 	} else {
@@ -155,17 +166,14 @@ func (m *QoSMonitor) evaluateHealth() {
 	now := time.Now()
 	for i := 0; i < 2; i++ {
 		pm := m.paths[i]
-		if pm.ProbesSent > 5 {
-			lost := float64(pm.ProbesSent - pm.ProbesAcked)
-			// Windowed approximation using recent probes
-			rawLoss := (lost / float64(pm.ProbesSent)) * 100.0
-			pm.PacketLossPct = 0.7*pm.PacketLossPct + 0.3*rawLoss
-		}
-
-		// Reset counters periodically so old losses don't permanently stick
-		if pm.ProbesSent >= 40 {
-			pm.ProbesSent = 10
-			pm.ProbesAcked = uint64(10.0 * (1.0 - pm.PacketLossPct/100.0))
+		if pm.windowFilled > 0 {
+			acked := 0
+			for j := 0; j < pm.windowFilled; j++ {
+				if pm.window[j] {
+					acked++
+				}
+			}
+			pm.PacketLossPct = float64(pm.windowFilled-acked) / float64(pm.windowFilled) * 100.0
 		}
 
 		silenceMs := now.Sub(pm.LastAckTime).Milliseconds()
@@ -174,28 +182,15 @@ func (m *QoSMonitor) evaluateHealth() {
 			pm.SmoothedRTTMs <= RTTThresholdMs
 	}
 
-	p0 := m.paths[0]
-	p1 := m.paths[1]
-
-	// Dynamic Scheduler Weight Adjustment
+	p0, p1 := m.paths[0], m.paths[1]
 	if !p0.IsHealthy && p1.IsHealthy {
-		// Failover: divert 100% traffic to Secondary (4G)
 		m.failoverMode = true
 		m.scheduler.UpdateWeights(0, 100)
 	} else if p0.IsHealthy && !p1.IsHealthy {
-		// Secondary degraded: keep 100% on Primary (Wi-Fi)
 		m.failoverMode = false
 		m.scheduler.UpdateWeights(100, 0)
 	} else if p0.IsHealthy && p1.IsHealthy {
-		// Both healthy: standard Weighted Round-Robin (80% Wi-Fi / 20% 4G)
 		m.failoverMode = false
 		m.scheduler.UpdateWeights(80, 20)
 	}
-}
-
-// Snapshot returns current RTT, loss, health, and failover status for telemetry.
-func (m *QoSMonitor) Snapshot() (PathMetrics, PathMetrics, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return *m.paths[0], *m.paths[1], m.failoverMode
 }

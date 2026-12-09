@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -92,6 +93,7 @@ func AutoSelectPaths() (primary string, secondary string, err error) {
 func NewBoundPeerConnection(targetIface string) (*webrtc.PeerConnection, error) {
 	se := webrtc.SettingEngine{}
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	se.SetICETimeouts(15*time.Second, 30*time.Second, 2*time.Second)
 
 	if targetIface != "" {
 		se.SetInterfaceFilter(func(ifaceName string) bool {
