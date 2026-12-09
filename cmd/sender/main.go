@@ -36,6 +36,8 @@ func main() {
 	iface2 := flag.String("iface2", "", "Secondary interface name (e.g., usb0 or veth1)")
 	sigURL := flag.String("sig", "ws://localhost:8080/ws", "Signaling server WebSocket URL")
 	videoFile := flag.String("video", "", "Optional path to .mp4/.mkv file (uses FFmpeg test pattern if empty)")
+	useWebcam := flag.Bool("webcam", false, "Capture live video from laptop webcam (/dev/video0)")
+	webcamDev := flag.String("dev", "/dev/video0", "Webcam device path")
 	flag.Parse()
 
 	p1, p2 := *iface1, *iface2
@@ -128,7 +130,7 @@ func main() {
 	}
 
 	// Start FFmpeg frame producer & stream over both engines
-	streamVideoFrames(*videoFile, sched, links)
+	streamVideoFrames(*videoFile, *useWebcam, *webcamDev, sched, links)
 }
 
 func setupSenderLink(pathName, iface string, sendSignal func(SignalMsg)) *PeerLink {
@@ -162,16 +164,15 @@ func setupSenderLink(pathName, iface string, sendSignal func(SignalMsg)) *PeerLi
 }
 
 // streamVideoFrames spawns FFmpeg to emit 25fps MJPEG frames and dispatches them.
-func streamVideoFrames(videoFile string, sched *slicer.Scheduler, links map[string]*PeerLink) {
+func streamVideoFrames(videoFile string, useWebcam bool, webcamDev string, sched *slicer.Scheduler, links map[string]*PeerLink) {
 	var args []string
-	if videoFile != "" {
+	if useWebcam {
+		// Live Linux webcam capture via Video4Linux2
+		args = []string{"-f", "v4l2", "-framerate", "25", "-video_size", "640x360", "-i", webcamDev}
+	} else if videoFile != "" {
 		args = []string{"-re", "-stream_loop", "-1", "-i", videoFile}
 	} else {
-		// Built-in moving test pattern with live timecode overlay (zero external files needed)
-		args = []string{
-			"-re", "-f", "lavfi",
-			"-i", "testsrc2=size=640x360:rate=25",
-		}
+		args = []string{"-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
 	}
 	args = append(args, "-vf", "scale=640:360", "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 
