@@ -43,3 +43,5 @@ Thumbs.db
 *.swp
 *.swo
 *~venv/
+venv/
+dashboard/node_modules/
