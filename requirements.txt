@@ -1,0 +1,7 @@
+# Python Benchmarking & Plotting Dependencies (SETU Multi-Path WebRTC Engine)
+# Install via:
+#   python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+
+pandas>=2.0.0
+matplotlib>=3.7.0
+numpy>=1.24.0
