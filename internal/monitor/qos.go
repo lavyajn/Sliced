@@ -11,7 +11,7 @@ import (
 
 const (
 	ProbeInterval    = 50 * time.Millisecond
-	WindowSize       = 20    // Last 20 probes = 1.0 second sliding window
+	WindowSize       = 10    // Last 20 probes = 1.0 second sliding window
 	LossThresholdPct = 15.0  // Failover if loss > 15% (more than 3 of last 20 probes lost)
 	RTTThresholdMs   = 150.0 // Failover if smoothed RTT > 150ms
 	PathTimeoutMs    = 250   // Failover immediately if silent > 250ms

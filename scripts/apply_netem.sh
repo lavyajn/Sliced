@@ -4,9 +4,9 @@ MODE=${1:-degrade}
 sudo tc qdisc del dev lo root 2>/dev/null || true
 
 if [ "$MODE" == "degrade" ]; then
-  echo "[!] Injecting 30% packet loss + 180ms latency on Path 0 (10.10.1.0/24)..."
+  echo "[!] Injecting 25% packet loss + 160ms latency on Path 0 (10.10.1.0/24)..."
   sudo tc qdisc add dev lo root handle 1: prio
-  sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay 180ms 30ms loss 30%
+  sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay 160ms 15ms loss 25%
   sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip src 10.10.1.0/24 flowid 1:3
   sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip dst 10.10.1.0/24 flowid 1:3
 elif [ "$MODE" == "blackout" ]; then

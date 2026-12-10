@@ -6,6 +6,8 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os/exec"
+	"net"
 	"sync"
 	"time"
 
@@ -87,6 +89,33 @@ func main() {
 	})
 	go func() {
 		log.Printf("[RECEIVER] Dashboard WebSocket bridge listening on %s/ws", *uiAddr)
+		// HTTP endpoint for one-click network chaos control from the React Dashboard
+		http.HandleFunc("/netem", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+
+			mode := r.URL.Query().Get("mode")
+			if mode != "degrade" && mode != "blackout" && mode != "restore" {
+				http.Error(w, "invalid mode", http.StatusBadRequest)
+				return
+			}
+
+			cmd := exec.Command("./scripts/apply_netem.sh", mode)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				log.Printf("[RECEIVER] netem error (%s): %v | %s", mode, err, string(out))
+				http.Error(w, string(out), http.StatusInternalServerError)
+				return
+			}
+
+			log.Printf("[RECEIVER] Applied network profile: %s", mode)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"ok","mode":"` + mode + `"}`))
+		})
 		log.Fatal(http.ListenAndServe(*uiAddr, nil))
 	}()
 
@@ -130,7 +159,15 @@ func main() {
 
 	for _, pathName := range []string{"mp_primary", "mp_secondary", "single_baseline"} {
 		pName := pathName
-		pc, err := netif.NewBoundPeerConnection("")
+		bindIface := ""
+		if _, err := net.InterfaceByName("veth0_peer"); err == nil {
+			if pName == "mp_secondary" {
+				bindIface = "veth1_peer"
+			} else {
+				bindIface = "veth0_peer"
+			}
+		}
+		pc, err := netif.NewBoundPeerConnection(bindIface)
 		if err != nil {
 			log.Fatalf("Receiver PC failed (%s): %v", pName, err)
 		}

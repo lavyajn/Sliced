@@ -187,7 +187,7 @@ func streamVideoFrames(videoFile string, useWebcam bool, webcamDev string, sched
 		} else {
 			args = []string{"-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25"}
 		}
-		args = append(args, "-vf", "scale=640:360", "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+		args = append(args, "-vf", "scale=640:360", "-q:v", "10", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 
 		cmd := exec.Command("ffmpeg", args...)
 		cmd.Stderr = os.Stderr // Show FFmpeg errors in terminal if webcam disconnects
