@@ -1,0 +1,2 @@
+benchmarks/* linguist-generated=true
+scripts/install_deps.sh linguist-vendored
