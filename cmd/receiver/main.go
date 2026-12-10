@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"log"
+	"net"
 	"net/http"
 	"os/exec"
-	"net"
 	"sync"
 	"time"
 
@@ -128,8 +128,8 @@ func main() {
 		})
 	})
 
-	// Single-Path Baseline Buffer (for fair comparison)
-	spBuffer := reassembler.NewJitterBuffer(time.Duration(*jitterMs)*time.Millisecond, func(frame reassembler.ReassembledFrame) {
+	// Single-Path Baseline Buffer (150ms deadline)
+	spBuffer := reassembler.NewJitterBuffer(150*time.Millisecond, func(frame reassembler.ReassembledFrame) {
 		hub.Broadcast(UIMessage{
 			Type:   "frame",
 			Stream: "single",

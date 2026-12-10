@@ -99,13 +99,22 @@ export default function App() {
     sp_frames_dropped: 0,
   });
 
-  const wsRef = useRef(null);
+const wsRef = useRef(null);
   const lastSpTimeRef = useRef(Date.now());
+  const baselineRef = useRef({ mpRec: 0, mpDrop: 0, spRec: 0, spDrop: 0 });
 
   const applyNetProfile = async (mode) => {
     try {
       const res = await fetch(`http://localhost:8081/netem?mode=${mode}`, { method: 'POST' });
-      if (res.ok) setNetProfile(mode);
+      if (res.ok) {
+        setNetProfile(mode);
+        baselineRef.current = {
+          mpRec: stats.mp_frames_recovered,
+          mpDrop: stats.mp_frames_dropped,
+          spRec: stats.sp_frames_received,
+          spDrop: stats.sp_frames_dropped,
+        };
+      }
     } catch (err) {
       console.error('Failed to apply netem profile:', err);
     }
@@ -160,9 +169,14 @@ export default function App() {
 
   const isFailover = stats.mode === 'FAILOVER_4G';
   const totalKbps = stats.primary_kbps + stats.secondary_kbps;
-  const totalFrames = Math.max(1, stats.mp_frames_recovered + stats.mp_frames_dropped);
-  const mpContinuity = ((stats.mp_frames_recovered / totalFrames) * 100).toFixed(1);
-  const spContinuity = Math.min(100, (stats.sp_frames_received / totalFrames) * 100).toFixed(1);
+
+  const dMpRec = Math.max(0, stats.mp_frames_recovered - baselineRef.current.mpRec);
+  const dMpDrop = Math.max(0, stats.mp_frames_dropped - baselineRef.current.mpDrop);
+  const dSpRec = Math.max(0, stats.sp_frames_received - baselineRef.current.spRec);
+  const dTotal = Math.max(1, dMpRec + dMpDrop);
+
+  const mpContinuity = ((dMpRec / dTotal) * 100).toFixed(1);
+  const spContinuity = Math.min(100, (dSpRec / dTotal) * 100).toFixed(1);
 
   const maxKbps = Math.max(1000, Math.ceil(Math.max(...history.map((h) => Math.max(h.p0, h.p1)), 500) / 500) * 500);
   const maxRtt = Math.max(200, Math.ceil(Math.max(...history.map((h) => Math.max(h.rtt0, h.rtt1)), 150) / 50) * 50);
